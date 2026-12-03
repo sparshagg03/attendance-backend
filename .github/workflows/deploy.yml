@@ -2,9 +2,11 @@ name: Deploy
 
 # push to dev  -> stack attendance-backend-dev  (GitHub Environment "dev")
 # push to prod -> stack attendance-backend-prod (GitHub Environment "prod", required reviewer)
+# "Run workflow" (workflow_dispatch) on the dev or prod branch redeploys that environment.
 on:
   push:
     branches: [dev, prod]
+  workflow_dispatch:
 
 concurrency:
   group: deploy-${{ github.ref_name }}
@@ -15,6 +17,8 @@ permissions:
 
 jobs:
   test:
+    # Only the dev and prod branches map to an environment; dispatch on any other ref is skipped.
+    if: github.ref_name == 'dev' || github.ref_name == 'prod'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
