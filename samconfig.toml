@@ -1,0 +1,35 @@
+# Environment-specific parameter values (teammate's account ID, API ID, stage,
+# origins) are passed with --parameter-overrides by .github/workflows/deploy.yml
+# from GitHub Environment variables. For a manual deploy:
+#   sam.cmd deploy --config-env dev --s3-bucket <ARTIFACT_BUCKET> --parameter-overrides Env=dev ApiAccountId=... ApiId=... ApiStage=dev AllowedOrigins=...
+version = 0.1
+
+[default.global.parameters]
+region = "ap-south-1"
+
+[default.build.parameters]
+cached = true
+parallel = true
+
+[default.validate.parameters]
+lint = true
+
+[dev.global.parameters]
+stack_name = "attendance-backend-dev"
+region = "ap-south-1"
+
+[dev.deploy.parameters]
+capabilities = "CAPABILITY_IAM"
+s3_prefix = "attendance-backend-dev"
+confirm_changeset = false
+fail_on_empty_changeset = false
+
+[prod.global.parameters]
+stack_name = "attendance-backend-prod"
+region = "ap-south-1"
+
+[prod.deploy.parameters]
+capabilities = "CAPABILITY_IAM"
+s3_prefix = "attendance-backend-prod"
+confirm_changeset = false
+fail_on_empty_changeset = false

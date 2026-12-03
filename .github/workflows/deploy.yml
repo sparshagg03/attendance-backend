@@ -1,0 +1,85 @@
+name: Deploy
+
+# push to dev  -> stack attendance-backend-dev  (GitHub Environment "dev")
+# push to prod -> stack attendance-backend-prod (GitHub Environment "prod", required reviewer)
+on:
+  push:
+    branches: [dev, prod]
+
+concurrency:
+  group: deploy-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check .
+      - run: python -m pytest tests -q
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref_name }}
+    permissions:
+      contents: read
+      id-token: write # OIDC token for AssumeRoleWithWebIdentity
+    env:
+      ENV_NAME: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: aws-actions/setup-sam@v2
+        with:
+          use-installer: true
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-south-1
+          role-session-name: attendance-backend-${{ github.ref_name }}-${{ github.run_id }}
+
+      - name: Build
+        run: sam build
+
+      - name: Deploy
+        env:
+          ARTIFACT_BUCKET: ${{ vars.ARTIFACT_BUCKET }}
+          API_ACCOUNT_ID: ${{ vars.API_ACCOUNT_ID }}
+          API_ID: ${{ vars.API_ID }}
+          API_STAGE: ${{ vars.API_STAGE }}
+          API_REGION: ${{ vars.API_REGION || 'ap-south-1' }}
+          ALLOWED_ORIGINS: ${{ vars.ALLOWED_ORIGINS }}
+        run: |
+          sam deploy \
+            --config-env "$ENV_NAME" \
+            --s3-bucket "$ARTIFACT_BUCKET" \
+            --no-confirm-changeset \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              "Env=$ENV_NAME" \
+              "ApiAccountId=$API_ACCOUNT_ID" \
+              "ApiId=$API_ID" \
+              "ApiStage=$API_STAGE" \
+              "ApiRegion=$API_REGION" \
+              "AllowedOrigins=$ALLOWED_ORIGINS"
+
+      - name: Show function ARNs
+        run: |
+          aws cloudformation describe-stacks \
+            --stack-name "attendance-backend-$ENV_NAME" \
+            --query "Stacks[0].Outputs" --output table

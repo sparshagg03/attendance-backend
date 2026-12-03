@@ -1,0 +1,173 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  Attendance backend - mark attendance, get history and CORS preflight Lambdas plus
+  the DynamoDB table. Invoked cross-account by the teammate's API Gateway, which
+  runs the Lambda authorizer.
+
+Parameters:
+  Env:
+    Type: String
+    AllowedValues: [dev, prod]
+    Description: Deployment environment (one stack per environment).
+  AllowedOrigins:
+    Type: CommaDelimitedList
+    AllowedPattern: '^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$'
+    ConstraintDescription: Each item must be an exact http(s) origin (scheme, host, optional port) with no wildcard, path, quote or space.
+    Description: Exact CORS origins, comma-separated (the teammate's S3 website URL; add http://localhost:4200 for dev). Never *.
+  ApiAccountId:
+    Type: String
+    AllowedPattern: '^[0-9]{12}$'
+    Description: AWS account ID that owns the API Gateway (teammate's account).
+  ApiId:
+    Type: String
+    AllowedPattern: '^[a-z0-9]{10}$'
+    Description: REST API ID of the teammate's API Gateway.
+  ApiStage:
+    Type: String
+    AllowedPattern: '^[A-Za-z0-9_-]{1,128}$'
+    Description: API Gateway stage that invokes this environment (e.g. dev or prod).
+  ApiRegion:
+    Type: String
+    Default: ap-south-1
+    AllowedPattern: '^[a-z]{2}(-[a-z]+)+-[0-9]$'
+    Description: Region of the teammate's API Gateway.
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures:
+      - x86_64
+    Handler: app.handler
+    Timeout: 10
+    MemorySize: 256
+    Environment:
+      Variables:
+        ALLOWED_ORIGINS: !Join [",", !Ref AllowedOrigins]
+
+Resources:
+  AttendanceTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub attendance-backend-${Env}-attendance
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - AttributeName: userId
+          AttributeType: S
+        - AttributeName: date
+          AttributeType: S
+      KeySchema:
+        - AttributeName: userId
+          KeyType: HASH
+        - AttributeName: date
+          KeyType: RANGE
+
+  MarkAttendanceFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub attendance-backend-${Env}-mark-attendance
+      CodeUri: functions/mark_attendance/
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref AttendanceTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt AttendanceTable.Arn
+
+  GetHistoryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub attendance-backend-${Env}-get-history
+      CodeUri: functions/get_history/
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref AttendanceTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+              Resource: !GetAtt AttendanceTable.Arn
+
+  CorsPreflightFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub attendance-backend-${Env}-cors-preflight
+      CodeUri: functions/cors_preflight/
+
+  # --- Cross-account invoke: only the teammate's API, exact stage/method/path ---
+  MarkAttendanceInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt MarkAttendanceFunction.Arn
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref ApiAccountId
+      SourceArn: !Sub arn:aws:execute-api:${ApiRegion}:${ApiAccountId}:${ApiId}/${ApiStage}/POST/attendance
+
+  GetHistoryInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt GetHistoryFunction.Arn
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref ApiAccountId
+      SourceArn: !Sub arn:aws:execute-api:${ApiRegion}:${ApiAccountId}:${ApiId}/${ApiStage}/GET/attendance/history
+
+  PreflightAttendanceInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt CorsPreflightFunction.Arn
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref ApiAccountId
+      SourceArn: !Sub arn:aws:execute-api:${ApiRegion}:${ApiAccountId}:${ApiId}/${ApiStage}/OPTIONS/attendance
+
+  PreflightHistoryInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt CorsPreflightFunction.Arn
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref ApiAccountId
+      SourceArn: !Sub arn:aws:execute-api:${ApiRegion}:${ApiAccountId}:${ApiId}/${ApiStage}/OPTIONS/attendance/history
+
+  MarkAttendanceFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${MarkAttendanceFunction}
+      RetentionInDays: 90
+
+  GetHistoryFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${GetHistoryFunction}
+      RetentionInDays: 90
+
+  CorsPreflightFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${CorsPreflightFunction}
+      RetentionInDays: 90
+
+Outputs:
+  MarkAttendanceFunctionArn:
+    Description: Integration target for POST /attendance (give to teammate)
+    Value: !GetAtt MarkAttendanceFunction.Arn
+  GetHistoryFunctionArn:
+    Description: Integration target for GET /attendance/history (give to teammate)
+    Value: !GetAtt GetHistoryFunction.Arn
+  CorsPreflightFunctionArn:
+    Description: Integration target for OPTIONS /attendance and OPTIONS /attendance/history
+    Value: !GetAtt CorsPreflightFunction.Arn
+  AttendanceTableName:
+    Value: !Ref AttendanceTable

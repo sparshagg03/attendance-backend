@@ -1,0 +1,5 @@
+pytest
+moto[dynamodb]
+boto3
+pyjwt==2.15.1
+ruff
